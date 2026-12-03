@@ -258,6 +258,13 @@ iterable_function_schema_args_test_cases = [
     (collections.abc.Iterable[str], '{"value": ["One", "Two"]}', ["One", "Two"]),
 ]
 
+ESCAPED_ARRAY_ITEMS = (
+    'Say "yes, please"',
+    'a backslash and quote: \\"',
+    "C:\\",
+    "next",
+)
+
 
 @pytest.mark.parametrize(
     ("type_", "args_str", "expected_args"), iterable_function_schema_args_test_cases
@@ -266,6 +273,12 @@ def test_iterable_function_schema_parse_args(type_, args_str, expected_args):
     parsed_args = IterableFunctionSchema(type_).parse_args(args_str)
     assert isinstance(parsed_args, get_origin(type_))
     assert list(parsed_args) == expected_args
+
+
+def test_iterable_function_schema_parse_escaped_strings() -> None:
+    chunks = iter(json.dumps({"value": ESCAPED_ARRAY_ITEMS}))
+    parsed_args = IterableFunctionSchema(list[str]).parse_args(chunks)
+    assert parsed_args == list(ESCAPED_ARRAY_ITEMS)
 
 
 @pytest.mark.parametrize(
@@ -355,6 +368,17 @@ async def test_async_iterable_function_schema_aparse_args(
     )
     assert isinstance(parsed_args, get_origin(type_))
     assert [arg async for arg in parsed_args] == expected_args
+
+
+@pytest.mark.parametrize(
+    "type_", [typing.AsyncIterable[str], collections.abc.AsyncIterable[str]]
+)
+async def test_async_iterable_function_schema_parse_escaped_strings(
+    type_: type[collections.abc.AsyncIterable[str]],
+) -> None:
+    chunks = async_iter(json.dumps({"value": ESCAPED_ARRAY_ITEMS}))
+    parsed_args = await AsyncIterableFunctionSchema(type_).aparse_args(chunks)
+    assert [arg async for arg in parsed_args] == list(ESCAPED_ARRAY_ITEMS)
 
 
 @pytest.mark.parametrize(
