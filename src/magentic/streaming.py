@@ -136,6 +136,7 @@ class JsonArrayParserState:
         if self.in_string:
             if char == '"' and not self.is_escaped:
                 self.in_string = False
+            self.is_escaped = char == "\\" and not self.is_escaped
         elif char == '"':
             self.in_string = True
         elif char == ",":
@@ -153,10 +154,6 @@ class JsonArrayParserState:
             self.object_level += 1
         elif char == "}":
             self.object_level -= 1
-        elif char == "\\":
-            self.is_escaped = not self.is_escaped
-        else:
-            self.is_escaped = False
         self.is_element_separator = False
 
 
