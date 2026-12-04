@@ -425,13 +425,22 @@ class FunctionCallFunctionSchema(FunctionSchema[FunctionCall[T]], Generic[T]):
             if param.kind == param.POSITIONAL_ONLY
             or (has_var_positional and param.kind == param.POSITIONAL_OR_KEYWORD)
         ]
+        args_var_keyword = {
+            name: value
+            for param in supplied_params
+            if param.kind == param.VAR_KEYWORD
+            for name, value in getattr(model, param.name).items()
+        }
         # Fill gaps with defaults so supplied values keep their positional slots.
         # With *args, every preceding positional slot must be filled. Otherwise,
         # leave trailing defaults omitted, just as for keyword arguments.
+        # Python 3.10/3.11's Signature.bind rejects an extra keyword if
+        # its same-named positional-only slot is still unbound.
         if not has_var_positional:
             while (
                 positional_params
                 and positional_params[-1].name not in model.model_fields_set
+                and positional_params[-1].name not in args_var_keyword
             ):
                 positional_params.pop()
         args_positional = [
@@ -454,19 +463,14 @@ class FunctionCallFunctionSchema(FunctionSchema[FunctionCall[T]], Generic[T]):
             for param in supplied_params
             if param.kind == param.KEYWORD_ONLY
         }
-        args_var_keyword = {
-            name: value
-            for param in supplied_params
-            if param.kind == param.VAR_KEYWORD
-            for name, value in getattr(model, param.name).items()
-        }
-        call = FunctionCall(
+        call = FunctionCall._from_schema(
             self._func,
-            *args_positional,
-            *args_var_positional,
-            **args_positional_or_keyword_using_keyword,
-            **args_keyword_only,
-            **args_var_keyword,
+            (*args_positional, *args_var_positional),
+            dict(
+                **args_positional_or_keyword_using_keyword,
+                **args_keyword_only,
+                **args_var_keyword,
+            ),
         )
         # Omitted defaults can be required for invocation, but are not tool input.
         call._schema_defaults = frozenset(
