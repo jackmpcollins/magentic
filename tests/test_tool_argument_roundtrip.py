@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from typing import Any, cast
 
 import pytest
@@ -83,6 +84,31 @@ def test_tool_parameter_can_match_wrapper_parameter(tool, name):
     history = schema.serialize_args(call)
     assert json.loads(history) == {name: "sqrt"}
     assert schema.parse_args([history])() == ("sqrt", ())
+
+
+def test_logfire_fallback_keeps_self_in_the_tool_call_and_history(monkeypatch):
+    class FallbackLogfire:
+        # The optional logfire-api shim accepts self as a keyword.
+        def span(self, *args, **kwargs):
+            assert args == ("Executing function call tool",)
+            assert kwargs == {"tool.self": "sqrt", "value": 3}
+            return nullcontext()
+
+    monkeypatch.setattr("magentic.function_call.logfire", FallbackLogfire())
+    seen = []
+
+    def tool(self: str, value: int) -> str:
+        seen.append((self, value))
+        return self
+
+    schema = FunctionCallFunctionSchema(tool)
+    payload = {"self": "sqrt", "value": 3}
+    call = schema.parse_args([json.dumps(payload)])
+
+    assert call() == "sqrt"
+    assert seen == [("sqrt", 3)]
+    assert call.arguments == payload
+    assert json.loads(schema.serialize_args(call)) == payload
 
 
 def test_function_call_constructor_still_accepts_callable_by_keyword():
