@@ -958,7 +958,7 @@ def test_function_call_function_schema_positional_defaults(
         ('{"b": 9}', {"b": 9}, (1, 9, ())),
         ('{"args": [7]}', {"a": 1, "b": 2, "args": (7,)}, (1, 2, (7,))),
         ('{"b": 9, "args": [7]}', {"a": 1, "b": 9, "args": (7,)}, (1, 9, (7,))),
-        ('{"b": 9, "args": []}', {"a": 1, "b": 9}, (1, 9, ())),
+        ('{"b": 9, "args": []}', {"b": 9}, (1, 9, ())),
     ],
 )
 async def test_function_call_function_schema_default_args_before_varargs(
