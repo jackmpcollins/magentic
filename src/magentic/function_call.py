@@ -32,17 +32,44 @@ class FunctionCall(Generic[T]):
     """
 
     def __init__(self, function: Callable[P, T], *args: P.args, **kwargs: P.kwargs):
+        self._initialize(function, args, kwargs)
+
+    @classmethod
+    def _from_schema(
+        cls,
+        function: Callable[..., T],
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> "FunctionCall[T]":
+        # Schema input can contain any tool parameter name, including "function"
+        # and "self". Keep it separate from the wrapper constructor's parameters.
+        call = cls.__new__(cls)
+        call._initialize(function, args, kwargs)
+        return call
+
+    def _initialize(
+        self,
+        function: Callable[..., T],
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> None:
         self._function = function
         self._args = args
         self._kwargs = kwargs
+        self._schema_defaults: frozenset[str] = frozenset()
 
         # Used to correlate function call with result on serialization
         self._unique_id = _create_unique_id()
 
     def __call__(self) -> T:
-        with logfire.span(
-            f"Executing function call {self._function.__name__}", **self.arguments
-        ):
+        # Logfire can re-evaluate inline f-strings with tool arguments as locals.
+        message = f"Executing function call {self._function.__name__}"
+        attributes = self.arguments
+        if "self" in attributes:
+            # The logfire-api fallback has a keyword-bindable receiver.
+            # Only rename the trace attribute, not the argument passed to the tool.
+            attributes["tool.self"] = attributes.pop("self")
+        with logfire.span(message, **attributes):
             return self._function(*self._args, **self._kwargs)
 
     def __eq__(self, other: object) -> bool:
