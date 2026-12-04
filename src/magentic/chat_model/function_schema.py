@@ -410,11 +410,14 @@ class FunctionCallFunctionSchema(FunctionSchema[FunctionCall[T]], Generic[T]):
         supplied_params = [
             param for param in params if param.name in model.model_fields_set
         ]
-        # Prefer keyword args when possible (no *args present)
-        # so that default values are used for keyword args that are not provided
-        has_var_positional = any(
-            param.kind == param.VAR_POSITIONAL for param in supplied_params
-        )
+        args_var_positional = [
+            arg
+            for param in supplied_params
+            if param.kind == param.VAR_POSITIONAL
+            for arg in getattr(model, param.name)
+        ]
+        # An empty *args array leaves positional-or-keyword slots available to kwargs.
+        has_var_positional = bool(args_var_positional)
 
         positional_params = [
             param
@@ -437,12 +440,6 @@ class FunctionCallFunctionSchema(FunctionSchema[FunctionCall[T]], Generic[T]):
             else param.default
             for param in positional_params
         ]
-        args_var_positional = [
-            arg
-            for param in supplied_params
-            if param.kind == param.VAR_POSITIONAL
-            for arg in getattr(model, param.name)
-        ]
         args_positional_or_keyword_using_keyword = (
             {
                 param.name: getattr(model, param.name)
@@ -463,7 +460,7 @@ class FunctionCallFunctionSchema(FunctionSchema[FunctionCall[T]], Generic[T]):
             if param.kind == param.VAR_KEYWORD
             for name, value in getattr(model, param.name).items()
         }
-        return FunctionCall(
+        call = FunctionCall(
             self._func,
             *args_positional,
             *args_var_positional,
@@ -471,9 +468,19 @@ class FunctionCallFunctionSchema(FunctionSchema[FunctionCall[T]], Generic[T]):
             **args_keyword_only,
             **args_var_keyword,
         )
+        # Omitted defaults can be required for invocation, but are not tool input.
+        call._schema_defaults = frozenset(
+            param.name
+            for param in positional_params
+            if param.name not in model.model_fields_set
+        )
+        return call
 
     def serialize_args(self, value: FunctionCall[T]) -> str:
-        return self._model.model_construct(**value.arguments).model_dump_json(
+        arguments = value.arguments
+        for name in value._schema_defaults:
+            arguments.pop(name, None)
+        return self._model.model_construct(**arguments).model_dump_json(
             exclude_unset=True
         )
 
