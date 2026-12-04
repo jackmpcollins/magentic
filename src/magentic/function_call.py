@@ -64,7 +64,12 @@ class FunctionCall(Generic[T]):
     def __call__(self) -> T:
         # Logfire can re-evaluate inline f-strings with tool arguments as locals.
         message = f"Executing function call {self._function.__name__}"
-        with logfire.span(message, **self.arguments):
+        attributes = self.arguments
+        if "self" in attributes:
+            # The logfire-api fallback has a keyword-bindable receiver.
+            # Only rename the trace attribute, not the argument passed to the tool.
+            attributes["tool.self"] = attributes.pop("self")
+        with logfire.span(message, **attributes):
             return self._function(*self._args, **self._kwargs)
 
     def __eq__(self, other: object) -> bool:
