@@ -35,6 +35,7 @@ class FunctionCall(Generic[T]):
         self._function = function
         self._args = args
         self._kwargs = kwargs
+        self._schema_defaults: frozenset[str] = frozenset()
 
         # Used to correlate function call with result on serialization
         self._unique_id = _create_unique_id()
