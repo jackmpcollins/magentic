@@ -5,7 +5,7 @@ from unittest.mock import ANY
 import openai
 import pytest
 from inline_snapshot import snapshot
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import ChatCompletionChunk, ChatCompletionMessageParam
 from pydantic import AfterValidator, BaseModel
 
 from magentic._pydantic import ConfigDict, with_config
@@ -304,6 +304,78 @@ def test_openai_chat_model_verbosity():
     chat_model = OpenaiChatModel("gpt-5-nano", verbosity="low")
     message = chat_model.complete(messages=[UserMessage("Sum 1 + 2")])
     assert isinstance(message.content, str)
+
+
+@pytest.fixture
+def mixed_chunks():
+    def chunk(**delta: Any) -> ChatCompletionChunk:
+        return ChatCompletionChunk.model_validate(
+            {
+                "id": "completion",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "gpt-4o",
+                "choices": [{"index": 0, "delta": delta}],
+            }
+        )
+
+    return [
+        chunk(
+            content="Adding",
+            tool_calls=[
+                {
+                    "index": 0,
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "plus", "arguments": '{"a":1,'},
+                }
+            ],
+        ),
+        chunk(tool_calls=[{"index": 0, "function": {"arguments": '"b":2}'}}]),
+    ]
+
+
+def test_mixed_content_and_tool_call(mocker, mixed_chunks):
+    model = OpenaiChatModel("gpt-4o", api_key="test")
+    mocker.patch.object(
+        model._client.chat.completions, "create", return_value=iter(mixed_chunks)
+    )
+    message = model.complete(
+        messages=[UserMessage("Add 1 and 2")],
+        functions=[plus],
+        output_types=[StreamedResponse],
+    )
+    items = iter(message.content)
+    text = next(items)
+    assert isinstance(text, StreamedStr)
+    assert text.to_string() == "Adding"
+    call = next(items)
+    assert isinstance(call, FunctionCall)
+    assert call() == 3
+    assert next(items, None) is None
+
+
+async def test_async_mixed_content_and_tool_call(mocker, mixed_chunks):
+    model = OpenaiChatModel("gpt-4o", api_key="test")
+    mocker.patch.object(
+        model._async_client.chat.completions,
+        "create",
+        new_callable=mocker.AsyncMock,
+        return_value=async_iter(mixed_chunks),
+    )
+    message = await model.acomplete(
+        messages=[UserMessage("Add 1 and 2")],
+        functions=[plus],
+        output_types=[AsyncStreamedResponse],
+    )
+    items = aiter(message.content)
+    text = await anext(items)
+    call = await anext(items)
+    assert isinstance(call, FunctionCall)
+    assert call() == 3
+    assert isinstance(text, AsyncStreamedStr)
+    assert await text.to_string() == "Adding"
+    assert await anext(items, None) is None
 
 
 @pytest.mark.openai

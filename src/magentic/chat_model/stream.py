@@ -134,7 +134,12 @@ class OutputStream(Generic[ItemT, OutputT]):
                     # Finish the group to allow advancing to the next one
                     # Consume stream via StreamedStr so it can cache
                     consume(streamed_str)
-            elif self._parser.is_tool_call(current_item):
+                if not current_item_ref:
+                    return
+                # The boundary chunk's text has already been consumed, even
+                # when it also carries the start of a tool call.
+                current_item = current_item_ref.pop()
+            if self._parser.is_tool_call(current_item):
                 tool_calls_stream: Iterator[FunctionCallChunk] = (
                     tool_call_chunk
                     for item in chain([current_item], stream)
@@ -257,7 +262,12 @@ class AsyncOutputStream(Generic[ItemT, OutputT]):
                     # Finish the group to allow advancing to the next one
                     # Consume stream via AsyncStreamedStr so it can cache
                     await aconsume(streamed_str)
-            elif self._parser.is_tool_call(current_item):
+                if not current_item_ref:
+                    return
+                # The boundary chunk's text has already been consumed, even
+                # when it also carries the start of a tool call.
+                current_item = current_item_ref.pop()
+            if self._parser.is_tool_call(current_item):
                 tool_calls_stream: AsyncIterator[FunctionCallChunk] = (
                     tool_call_chunk
                     async for item in achain(async_iter([current_item]), stream)
