@@ -1,11 +1,11 @@
 import os
 from typing import Annotated, Any
-from unittest.mock import ANY
+from unittest.mock import ANY, AsyncMock
 
 import openai
 import pytest
 from inline_snapshot import snapshot
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import ChatCompletionChunk, ChatCompletionMessageParam
 from pydantic import AfterValidator, BaseModel
 
 from magentic._pydantic import ConfigDict, with_config
@@ -37,6 +37,81 @@ from magentic.streaming import AsyncStreamedStr, StreamedStr, async_iter
 
 def plus(a: int, b: int) -> int:
     return a + b
+
+
+@pytest.fixture
+def interleaved_tool_calls() -> list[ChatCompletionChunk]:
+    def chunk(*calls: dict[str, Any]) -> ChatCompletionChunk:
+        return ChatCompletionChunk.model_validate(
+            {
+                "id": "chatcmpl-test",
+                "created": 1,
+                "model": "test",
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"tool_calls": list(calls)},
+                        "finish_reason": None if calls else "tool_calls",
+                    }
+                ],
+            }
+        )
+
+    return [
+        chunk(
+            {
+                "index": 0,
+                "id": "call_a",
+                "type": "function",
+                "function": {"name": "plus", "arguments": '{"a":1,'},
+            },
+            {
+                "index": 1,
+                "id": "call_b",
+                "type": "function",
+                "function": {"name": "plus", "arguments": '{"a":3,'},
+            },
+        ),
+        chunk({"index": 1, "function": {"arguments": '"b":4}'}}),
+        chunk({"index": 0, "function": {"arguments": '"b":2}'}}),
+        chunk(),
+    ]
+
+
+def test_interleaved_parallel_calls(
+    monkeypatch: pytest.MonkeyPatch, interleaved_tool_calls: list[ChatCompletionChunk]
+) -> None:
+    model = OpenaiChatModel("test", api_key="test")
+    monkeypatch.setattr(
+        model._client.chat.completions,
+        "create",
+        lambda **_: iter(interleaved_tool_calls),
+    )
+    result = model.complete(
+        messages=[UserMessage("Add two pairs")],
+        functions=[plus],
+        output_types=[ParallelFunctionCall[int]],
+    )
+    assert result.content() == (3, 7)
+
+
+async def test_async_interleaved_parallel_calls(
+    monkeypatch: pytest.MonkeyPatch, interleaved_tool_calls: list[ChatCompletionChunk]
+) -> None:
+    model = OpenaiChatModel("test", api_key="test")
+
+    monkeypatch.setattr(
+        model._async_client.chat.completions,
+        "create",
+        AsyncMock(return_value=async_iter(interleaved_tool_calls)),
+    )
+    result = await model.acomplete(
+        messages=[UserMessage("Add two pairs")],
+        functions=[plus],
+        output_types=[AsyncParallelFunctionCall[int]],
+    )
+    assert await result.content() == (3, 7)
 
 
 message_to_openai_message_test_cases = [

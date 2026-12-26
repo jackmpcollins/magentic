@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from enum import Enum
 from functools import singledispatch
@@ -295,6 +296,21 @@ class BaseFunctionToolSchema(Generic[BaseFunctionSchemaT]):
 
 
 class OpenaiStreamParser(StreamParser[ChatCompletionChunk]):
+    def __init__(self) -> None:
+        self._active_index = 0
+        self._arguments: list[str] = []
+        self._pending: dict[int, list[FunctionCallChunk]] = {}
+
+    def _arguments_complete(self) -> bool:
+        # A nested object or a brace in a string can also end a fragment.
+        if not self._arguments or not self._arguments[-1].rstrip().endswith("}"):
+            return False
+        try:
+            json.loads("".join(self._arguments))
+        except json.JSONDecodeError:
+            return False
+        return True
+
     def is_content(self, item: ChatCompletionChunk) -> bool:
         return bool(item.choices and item.choices[0].delta.content)
 
@@ -307,14 +323,31 @@ class OpenaiStreamParser(StreamParser[ChatCompletionChunk]):
         return bool(item.choices and item.choices[0].delta.tool_calls)
 
     def iter_tool_calls(self, item: ChatCompletionChunk) -> Iterator[FunctionCallChunk]:
-        if item.choices and item.choices[0].delta.tool_calls:
-            for tool_call in item.choices[0].delta.tool_calls:
-                if tool_call.function:
-                    yield FunctionCallChunk(
-                        id=tool_call.id,
-                        name=tool_call.function.name,
-                        args=tool_call.function.arguments,
-                    )
+        if not item.choices:
+            return
+        choice = item.choices[0]
+        for tool_call in choice.delta.tool_calls or []:
+            if not tool_call.function:
+                continue
+            chunk = FunctionCallChunk(
+                id=tool_call.id,
+                name=tool_call.function.name,
+                args=tool_call.function.arguments,
+            )
+            # OutputStream consumes one contiguous group per call. Keep the
+            # active call streaming and hold only later, overlapping calls.
+            if tool_call.index == self._active_index:
+                if chunk.args:
+                    self._arguments.append(chunk.args)
+                yield chunk
+            else:
+                self._pending.setdefault(tool_call.index, []).append(chunk)
+
+        while self._pending and (choice.finish_reason or self._arguments_complete()):
+            self._active_index = min(self._pending)
+            chunks = self._pending.pop(self._active_index)
+            self._arguments = [chunk.args for chunk in chunks if chunk.args]
+            yield from chunks
 
 
 class OpenaiStreamState(StreamState[ChatCompletionChunk]):
@@ -347,7 +380,8 @@ class OpenaiStreamState(StreamState[ChatCompletionChunk]):
                 ):
                     self._current_tool_call_index += 1
                     self._seen_tool_call_ids.add(tool_call_chunk.id)
-                tool_call_chunk.index = self._current_tool_call_index
+                if getattr(tool_call_chunk, "index", None) is None:
+                    tool_call_chunk.index = self._current_tool_call_index
         self._chat_completion_stream_state.handle_chunk(item)
         if item.usage:
             # Only keep the last usage
