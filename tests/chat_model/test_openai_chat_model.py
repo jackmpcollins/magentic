@@ -39,8 +39,7 @@ def plus(a: int, b: int) -> int:
     return a + b
 
 
-@pytest.fixture
-def interleaved_tool_calls() -> list[ChatCompletionChunk]:
+def interleaved_tool_calls(case: str) -> list[ChatCompletionChunk]:
     def chunk(*calls: dict[str, Any]) -> ChatCompletionChunk:
         return ChatCompletionChunk.model_validate(
             {
@@ -58,60 +57,83 @@ def interleaved_tool_calls() -> list[ChatCompletionChunk]:
             }
         )
 
-    return [
-        chunk(
-            {
-                "index": 0,
-                "id": "call_a",
-                "type": "function",
-                "function": {"name": "plus", "arguments": '{"a":1,'},
-            },
-            {
-                "index": 1,
-                "id": "call_b",
-                "type": "function",
-                "function": {"name": "plus", "arguments": '{"a":3,'},
-            },
-        ),
-        chunk({"index": 1, "function": {"arguments": '"b":4}'}}),
-        chunk({"index": 0, "function": {"arguments": '"b":2}'}}),
-        chunk(),
-    ]
+    first = {
+        "index": 0,
+        "id": "call_a",
+        "type": "function",
+        "function": {"name": "plus", "arguments": '{"a":1,'},
+    }
+    second = {
+        "index": 1,
+        "id": "call_b",
+        "type": "function",
+        "function": {"name": "plus", "arguments": '{"a":3,'},
+    }
+    end_a = chunk({"index": 0, "function": {"arguments": '"b":2}'}})
+    end_b = chunk({"index": 1, "function": {"arguments": '"b":4}'}})
+    if case == "whitespace":
+        # Some compatible providers omit the finish chunk.
+        space = chunk({"index": 0, "function": {"arguments": "\n"}})
+        return [chunk(first), end_a, space, chunk(second), end_b]
+    if case == "malformed":
+        extra = chunk({"index": 0, "function": {"arguments": "x"}})
+        return [chunk(first), end_a, chunk(second), extra, end_b, chunk()]
+    return [chunk(first, second), end_b, end_a, chunk()]
 
 
-def test_interleaved_parallel_calls(
-    monkeypatch: pytest.MonkeyPatch, interleaved_tool_calls: list[ChatCompletionChunk]
-) -> None:
+@pytest.mark.parametrize("case", ["interleaved", "whitespace", "malformed"])
+def test_interleaved_parallel_calls(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     model = OpenaiChatModel("test", api_key="test")
     monkeypatch.setattr(
         model._client.chat.completions,
         "create",
-        lambda **_: iter(interleaved_tool_calls),
+        lambda **_: iter(interleaved_tool_calls(case)),
     )
-    result = model.complete(
-        messages=[UserMessage("Add two pairs")],
-        functions=[plus],
-        output_types=[ParallelFunctionCall[int]],
-    )
-    assert result.content() == (3, 7)
+
+    def complete() -> ParallelFunctionCall[int]:
+        result = model.complete(
+            messages=[UserMessage("Add two pairs")],
+            functions=[plus],
+            output_types=[ParallelFunctionCall[int]],
+        )
+        return result.content
+
+    if case == "malformed":
+        with pytest.raises(ToolSchemaParseError) as exc:
+            complete()
+        assert exc.value.tool_call_id == "call_a"
+    else:
+        calls = complete()
+        assert calls() == (3, 7)
 
 
+@pytest.mark.parametrize("case", ["interleaved", "whitespace", "malformed"])
 async def test_async_interleaved_parallel_calls(
-    monkeypatch: pytest.MonkeyPatch, interleaved_tool_calls: list[ChatCompletionChunk]
+    monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     model = OpenaiChatModel("test", api_key="test")
 
     monkeypatch.setattr(
         model._async_client.chat.completions,
         "create",
-        AsyncMock(return_value=async_iter(interleaved_tool_calls)),
+        AsyncMock(return_value=async_iter(interleaved_tool_calls(case))),
     )
-    result = await model.acomplete(
-        messages=[UserMessage("Add two pairs")],
-        functions=[plus],
-        output_types=[AsyncParallelFunctionCall[int]],
-    )
-    assert await result.content() == (3, 7)
+
+    async def complete() -> AsyncParallelFunctionCall[int]:
+        result = await model.acomplete(
+            messages=[UserMessage("Add two pairs")],
+            functions=[plus],
+            output_types=[AsyncParallelFunctionCall[int]],
+        )
+        return result.content
+
+    if case == "malformed":
+        with pytest.raises(ToolSchemaParseError) as exc:
+            await complete()
+        assert exc.value.tool_call_id == "call_a"
+    else:
+        calls = await complete()
+        assert await calls() == (3, 7)
 
 
 message_to_openai_message_test_cases = [

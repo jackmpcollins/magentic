@@ -1,4 +1,3 @@
-import json
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from enum import Enum
 from functools import singledispatch
@@ -297,19 +296,7 @@ class BaseFunctionToolSchema(Generic[BaseFunctionSchemaT]):
 
 class OpenaiStreamParser(StreamParser[ChatCompletionChunk]):
     def __init__(self) -> None:
-        self._active_index = 0
-        self._arguments: list[str] = []
         self._pending: dict[int, list[FunctionCallChunk]] = {}
-
-    def _arguments_complete(self) -> bool:
-        # A nested object or a brace in a string can also end a fragment.
-        if not self._arguments or not self._arguments[-1].rstrip().endswith("}"):
-            return False
-        try:
-            json.loads("".join(self._arguments))
-        except json.JSONDecodeError:
-            return False
-        return True
 
     def is_content(self, item: ChatCompletionChunk) -> bool:
         return bool(item.choices and item.choices[0].delta.content)
@@ -334,20 +321,19 @@ class OpenaiStreamParser(StreamParser[ChatCompletionChunk]):
                 name=tool_call.function.name,
                 args=tool_call.function.arguments,
             )
-            # OutputStream consumes one contiguous group per call. Keep the
-            # active call streaming and hold only later, overlapping calls.
-            if tool_call.index == self._active_index:
-                if chunk.args:
-                    self._arguments.append(chunk.args)
+            # Chat Completions has no per-call end marker. Even a complete
+            # JSON object can receive more deltas after another call starts.
+            if tool_call.index == 0:
                 yield chunk
             else:
                 self._pending.setdefault(tool_call.index, []).append(chunk)
 
-        while self._pending and (choice.finish_reason or self._arguments_complete()):
-            self._active_index = min(self._pending)
-            chunks = self._pending.pop(self._active_index)
-            self._arguments = [chunk.args for chunk in chunks if chunk.args]
-            yield from chunks
+        if choice.finish_reason:
+            yield from self.finish_tool_calls()
+
+    def finish_tool_calls(self) -> Iterator[FunctionCallChunk]:
+        for index in sorted(self._pending):
+            yield from self._pending.pop(index)
 
 
 class OpenaiStreamState(StreamState[ChatCompletionChunk]):
