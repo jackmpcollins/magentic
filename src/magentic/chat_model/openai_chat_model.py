@@ -295,6 +295,9 @@ class BaseFunctionToolSchema(Generic[BaseFunctionSchemaT]):
 
 
 class OpenaiStreamParser(StreamParser[ChatCompletionChunk]):
+    def __init__(self) -> None:
+        self._pending: dict[int, list[FunctionCallChunk]] = {}
+
     def is_content(self, item: ChatCompletionChunk) -> bool:
         return bool(item.choices and item.choices[0].delta.content)
 
@@ -307,14 +310,30 @@ class OpenaiStreamParser(StreamParser[ChatCompletionChunk]):
         return bool(item.choices and item.choices[0].delta.tool_calls)
 
     def iter_tool_calls(self, item: ChatCompletionChunk) -> Iterator[FunctionCallChunk]:
-        if item.choices and item.choices[0].delta.tool_calls:
-            for tool_call in item.choices[0].delta.tool_calls:
-                if tool_call.function:
-                    yield FunctionCallChunk(
-                        id=tool_call.id,
-                        name=tool_call.function.name,
-                        args=tool_call.function.arguments,
-                    )
+        if not item.choices:
+            return
+        choice = item.choices[0]
+        for tool_call in choice.delta.tool_calls or []:
+            if not tool_call.function:
+                continue
+            chunk = FunctionCallChunk(
+                id=tool_call.id,
+                name=tool_call.function.name,
+                args=tool_call.function.arguments,
+            )
+            # Chat Completions has no per-call end marker. Even a complete
+            # JSON object can receive more deltas after another call starts.
+            if tool_call.index == 0:
+                yield chunk
+            else:
+                self._pending.setdefault(tool_call.index, []).append(chunk)
+
+        if choice.finish_reason:
+            yield from self.finish_tool_calls()
+
+    def finish_tool_calls(self) -> Iterator[FunctionCallChunk]:
+        for index in sorted(self._pending):
+            yield from self._pending.pop(index)
 
 
 class OpenaiStreamState(StreamState[ChatCompletionChunk]):
@@ -347,7 +366,8 @@ class OpenaiStreamState(StreamState[ChatCompletionChunk]):
                 ):
                     self._current_tool_call_index += 1
                     self._seen_tool_call_ids.add(tool_call_chunk.id)
-                tool_call_chunk.index = self._current_tool_call_index
+                if getattr(tool_call_chunk, "index", None) is None:
+                    tool_call_chunk.index = self._current_tool_call_index
         self._chat_completion_stream_state.handle_chunk(item)
         if item.usage:
             # Only keep the last usage

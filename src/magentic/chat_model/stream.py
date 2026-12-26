@@ -46,6 +46,10 @@ class StreamParser(ABC, Generic[ItemT]):
     @abstractmethod
     def iter_tool_calls(self, item: ItemT) -> Iterable[FunctionCallChunk]: ...
 
+    def finish_tool_calls(self) -> Iterable[FunctionCallChunk]:
+        """Yield any buffered calls if the stream ends without a finish chunk."""
+        return ()
+
 
 class StreamState(ABC, Generic[ItemT]):
     """Tracks the state of the LLM output stream.
@@ -102,6 +106,11 @@ class OutputStream(Generic[ItemT, OutputT]):
                 return
         self._exhausted = True
 
+    def _iter_tool_calls(self, stream: Iterator[ItemT]) -> Iterator[FunctionCallChunk]:
+        for item in stream:
+            yield from self._parser.iter_tool_calls(item)
+        yield from self._parser.finish_tool_calls()
+
     def _tool_call(
         self,
         stream: Iterator[FunctionCallChunk],
@@ -135,11 +144,7 @@ class OutputStream(Generic[ItemT, OutputT]):
                     # Consume stream via StreamedStr so it can cache
                     consume(streamed_str)
             elif self._parser.is_tool_call(current_item):
-                tool_calls_stream: Iterator[FunctionCallChunk] = (
-                    tool_call_chunk
-                    for item in chain([current_item], stream)
-                    for tool_call_chunk in self._parser.iter_tool_calls(item)
-                )
+                tool_calls_stream = self._iter_tool_calls(chain([current_item], stream))
                 tool_call_ref = [next(tool_calls_stream)]
                 while tool_call_ref:
                     current_tool_call_chunk = tool_call_ref.pop()
@@ -226,6 +231,15 @@ class AsyncOutputStream(Generic[ItemT, OutputT]):
                 return
         self._exhausted = True
 
+    async def _iter_tool_calls(
+        self, stream: AsyncIterator[ItemT]
+    ) -> AsyncIterator[FunctionCallChunk]:
+        async for item in stream:
+            for chunk in self._parser.iter_tool_calls(item):
+                yield chunk
+        for chunk in self._parser.finish_tool_calls():
+            yield chunk
+
     async def _tool_call(
         self,
         stream: AsyncIterator[FunctionCallChunk],
@@ -258,10 +272,8 @@ class AsyncOutputStream(Generic[ItemT, OutputT]):
                     # Consume stream via AsyncStreamedStr so it can cache
                     await aconsume(streamed_str)
             elif self._parser.is_tool_call(current_item):
-                tool_calls_stream: AsyncIterator[FunctionCallChunk] = (
-                    tool_call_chunk
-                    async for item in achain(async_iter([current_item]), stream)
-                    for tool_call_chunk in self._parser.iter_tool_calls(item)
+                tool_calls_stream = self._iter_tool_calls(
+                    achain(async_iter([current_item]), stream)
                 )
                 tool_call_ref = [await anext(tool_calls_stream)]
                 while tool_call_ref:

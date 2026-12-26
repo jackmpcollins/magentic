@@ -1,11 +1,11 @@
 import os
 from typing import Annotated, Any
-from unittest.mock import ANY
+from unittest.mock import ANY, AsyncMock
 
 import openai
 import pytest
 from inline_snapshot import snapshot
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import ChatCompletionChunk, ChatCompletionMessageParam
 from pydantic import AfterValidator, BaseModel
 
 from magentic._pydantic import ConfigDict, with_config
@@ -37,6 +37,103 @@ from magentic.streaming import AsyncStreamedStr, StreamedStr, async_iter
 
 def plus(a: int, b: int) -> int:
     return a + b
+
+
+def interleaved_tool_calls(case: str) -> list[ChatCompletionChunk]:
+    def chunk(*calls: dict[str, Any]) -> ChatCompletionChunk:
+        return ChatCompletionChunk.model_validate(
+            {
+                "id": "chatcmpl-test",
+                "created": 1,
+                "model": "test",
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"tool_calls": list(calls)},
+                        "finish_reason": None if calls else "tool_calls",
+                    }
+                ],
+            }
+        )
+
+    first = {
+        "index": 0,
+        "id": "call_a",
+        "type": "function",
+        "function": {"name": "plus", "arguments": '{"a":1,'},
+    }
+    second = {
+        "index": 1,
+        "id": "call_b",
+        "type": "function",
+        "function": {"name": "plus", "arguments": '{"a":3,'},
+    }
+    end_a = chunk({"index": 0, "function": {"arguments": '"b":2}'}})
+    end_b = chunk({"index": 1, "function": {"arguments": '"b":4}'}})
+    if case == "whitespace":
+        # Some compatible providers omit the finish chunk.
+        space = chunk({"index": 0, "function": {"arguments": "\n"}})
+        return [chunk(first), end_a, space, chunk(second), end_b]
+    if case == "malformed":
+        extra = chunk({"index": 0, "function": {"arguments": "x"}})
+        return [chunk(first), end_a, chunk(second), extra, end_b, chunk()]
+    return [chunk(first, second), end_b, end_a, chunk()]
+
+
+@pytest.mark.parametrize("case", ["interleaved", "whitespace", "malformed"])
+def test_interleaved_parallel_calls(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    model = OpenaiChatModel("test", api_key="test")
+    monkeypatch.setattr(
+        model._client.chat.completions,
+        "create",
+        lambda **_: iter(interleaved_tool_calls(case)),
+    )
+
+    def complete() -> ParallelFunctionCall[int]:
+        result = model.complete(
+            messages=[UserMessage("Add two pairs")],
+            functions=[plus],
+            output_types=[ParallelFunctionCall[int]],
+        )
+        return result.content
+
+    if case == "malformed":
+        with pytest.raises(ToolSchemaParseError) as exc:
+            complete()
+        assert exc.value.tool_call_id == "call_a"
+    else:
+        calls = complete()
+        assert calls() == (3, 7)
+
+
+@pytest.mark.parametrize("case", ["interleaved", "whitespace", "malformed"])
+async def test_async_interleaved_parallel_calls(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    model = OpenaiChatModel("test", api_key="test")
+
+    monkeypatch.setattr(
+        model._async_client.chat.completions,
+        "create",
+        AsyncMock(return_value=async_iter(interleaved_tool_calls(case))),
+    )
+
+    async def complete() -> AsyncParallelFunctionCall[int]:
+        result = await model.acomplete(
+            messages=[UserMessage("Add two pairs")],
+            functions=[plus],
+            output_types=[AsyncParallelFunctionCall[int]],
+        )
+        return result.content
+
+    if case == "malformed":
+        with pytest.raises(ToolSchemaParseError) as exc:
+            await complete()
+        assert exc.value.tool_call_id == "call_a"
+    else:
+        calls = await complete()
+        assert await calls() == (3, 7)
 
 
 message_to_openai_message_test_cases = [
