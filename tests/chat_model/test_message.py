@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import ANY, MagicMock
 
 import pytest
@@ -113,6 +113,29 @@ def test_user_message_format():
     assert_type(user_message_formatted, UserMessage[str])
     assert_type(user_message_formatted.content, str)
     assert user_message_formatted == UserMessage("Hello world")
+
+
+def test_user_message_format_image_list_placeholder():
+    template = UserMessage(Placeholder(list[ImageUrl], "images"))
+    first = ImageUrl("https://example.com/first.jpg")
+    second = ImageUrl("https://example.com/second.jpg")
+
+    formatted = template.format(images=[first, second.root])
+    assert_type(formatted, UserMessage[list[ImageUrl]])
+    assert formatted == UserMessage([first, second])
+
+    with pytest.raises(ValueError, match="images.*at least one"):
+        template.format(images=[])
+    with pytest.raises(ValueError, match="required by placeholder is missing"):
+        template.format()
+    with pytest.raises(ValueError, match="must match placeholder type"):
+        template.format(images=[None])
+
+
+def test_user_message_format_iterable_blocks():
+    images = {"first": ImageUrl("https://example.com/first.jpg")}
+    template = UserMessage[Any](images.values())
+    assert template.format() == UserMessage[Any]([images["first"]])
 
 
 def test_user_message_format_type_hints():
