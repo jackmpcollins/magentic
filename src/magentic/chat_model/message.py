@@ -1,7 +1,8 @@
 import base64
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Iterable, Sequence
+from collections.abc import Awaitable, Sequence
 from functools import cached_property
+from types import GenericAlias
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -21,6 +22,7 @@ import filetype
 from pydantic import (
     BaseModel,
     Field,
+    InstanceOf,
     PrivateAttr,
     RootModel,
     TypeAdapter,
@@ -48,7 +50,7 @@ class Placeholder(BaseModel, Generic[PlaceholderTypeT]):
 
     # TODO: Change to `type[PlaceholderT]` when pydantic supports it
     # issue: https://github.com/pydantic/pydantic/issues/9099
-    type_: type
+    type_: type | InstanceOf[GenericAlias]
     name: str
 
     def __init__(self, type_: type[PlaceholderTypeT], name: str, **data: Any):
@@ -205,8 +207,12 @@ UserMessageContentBlock: TypeAlias = DocumentBytes | ImageBytes | ImageUrl
 UserMessageContentT = TypeVar(
     "UserMessageContentT",
     bound=str
-    | Sequence[str | UserMessageContentBlock | Placeholder[UserMessageContentBlock]],
+    | Sequence[str | UserMessageContentBlock | Placeholder[UserMessageContentBlock]]
+    | Placeholder[Sequence[str | UserMessageContentBlock]],
     covariant=True,
+)
+UserMessageSequenceT = TypeVar(
+    "UserMessageSequenceT", bound=Sequence[str | UserMessageContentBlock]
 )
 UserMessageContentBlockT = TypeVar(
     "UserMessageContentBlockT", bound=UserMessageContentBlock
@@ -232,19 +238,25 @@ class UserMessage(Message[UserMessageContentT], Generic[UserMessageContentT]):
 
     @overload
     def format(
+        self: "UserMessage[Placeholder[UserMessageSequenceT]]", **kwargs: Any
+    ) -> "UserMessage[UserMessageSequenceT]": ...
+
+    @overload
+    def format(
         self: "UserMessage[StrT | NonStringSequence[StrT2 | UserMessageContentBlockT | Placeholder[UserMessageContentBlockT2]]]",
         **kwargs: Any,
     ) -> "UserMessage[StrT | Sequence[StrT2 | UserMessageContentBlockT | UserMessageContentBlockT2]]": ...
 
     def format(
-        self: "UserMessage[StrT | NonStringSequence[StrT2 | UserMessageContentBlockT | Placeholder[UserMessageContentBlockT2]]]",
+        self: "UserMessage[StrT | Placeholder[UserMessageSequenceT] | NonStringSequence[StrT2 | UserMessageContentBlockT | Placeholder[UserMessageContentBlockT2]]]",
         **kwargs: Any,
-    ) -> "UserMessage[StrT | Sequence[StrT2 | UserMessageContentBlockT | UserMessageContentBlockT2]]":
-        if isinstance(self.content, str):
-            return UserMessage(self.content.format(**kwargs))
-        if isinstance(self.content, Iterable):
-            return UserMessage([block.format(**kwargs) for block in self.content])  # type: ignore[misc]
-        msg = f"Unsupported content type: {type(self.content)}"
+    ) -> "UserMessage[StrT | UserMessageSequenceT | Sequence[StrT2 | UserMessageContentBlockT | UserMessageContentBlockT2]]":
+        content = self.content
+        if isinstance(content, str | Placeholder):
+            return UserMessage(content.format(**kwargs))
+        if isinstance(content, Sequence):
+            return UserMessage([block.format(**kwargs) for block in content])
+        msg = f"Unsupported content type: {type(content)}"
         raise ValueError(msg)
 
 
