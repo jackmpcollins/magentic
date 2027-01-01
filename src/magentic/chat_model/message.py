@@ -1,6 +1,6 @@
 import base64
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Iterable, Sequence
 from functools import cached_property
 from types import GenericAlias
 from typing import (
@@ -248,13 +248,18 @@ class UserMessage(Message[UserMessageContentT], Generic[UserMessageContentT]):
     ) -> "UserMessage[StrT | Sequence[StrT2 | UserMessageContentBlockT | UserMessageContentBlockT2]]": ...
 
     def format(
-        self: "UserMessage[StrT | Placeholder[UserMessageSequenceT] | NonStringSequence[StrT2 | UserMessageContentBlockT | Placeholder[UserMessageContentBlockT2]]]",
-        **kwargs: Any,
-    ) -> "UserMessage[StrT | UserMessageSequenceT | Sequence[StrT2 | UserMessageContentBlockT | UserMessageContentBlockT2]]":
+        self, **kwargs: Any
+    ) -> "UserMessage[str | Sequence[str | UserMessageContentBlock]]":
         content = self.content
-        if isinstance(content, str | Placeholder):
+        if isinstance(content, str):
             return UserMessage(content.format(**kwargs))
-        if isinstance(content, Sequence):
+        if isinstance(content, Placeholder):
+            blocks = content.format(**kwargs)
+            if not blocks:
+                msg = f"Argument for {content.name!r} must contain at least one content block"
+                raise ValueError(msg)
+            return UserMessage(blocks)
+        if isinstance(content, Iterable):
             return UserMessage([block.format(**kwargs) for block in content])
         msg = f"Unsupported content type: {type(content)}"
         raise ValueError(msg)
