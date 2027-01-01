@@ -78,8 +78,9 @@ describe_image(IMAGE_URL_WOODEN_BOARDWALK)
 # 'A wooden boardwalk meanders through lush green wetlands under a partly cloudy blue sky.'
 ```
 
-To pass a variable number of images, use a placeholder for the entire message.
+To pass one or more images, use a placeholder for the entire message.
 The list keeps its order and each URL is converted to an `ImageUrl`.
+An empty list raises `ValueError` during formatting.
 
 ```python
 from magentic import chatprompt, ImageUrl, Placeholder, UserMessage
