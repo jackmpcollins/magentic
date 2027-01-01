@@ -115,6 +115,22 @@ def test_user_message_format():
     assert user_message_formatted == UserMessage("Hello world")
 
 
+def test_user_message_format_image_list_placeholder():
+    template = UserMessage(Placeholder(list[ImageUrl], "images"))
+    first = ImageUrl("https://example.com/first.jpg")
+    second = ImageUrl("https://example.com/second.jpg")
+
+    formatted = template.format(images=[first, second.root])
+    assert_type(formatted, UserMessage[list[ImageUrl]])
+    assert formatted == UserMessage([first, second])
+    assert template.format(images=[]) == UserMessage([])
+
+    with pytest.raises(ValueError, match="required by placeholder is missing"):
+        template.format()
+    with pytest.raises(ValueError, match="must match placeholder type"):
+        template.format(images=[None])
+
+
 def test_user_message_format_type_hints():
     if TYPE_CHECKING:  # Avoid runtime error for None missing `format` method
         assert_type(cast(UserMessage[Literal["x"]], None).format(), UserMessage[str])
